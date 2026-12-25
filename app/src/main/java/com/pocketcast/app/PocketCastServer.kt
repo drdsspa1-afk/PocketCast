@@ -29,6 +29,9 @@ class PocketCastServer(
     var currentSubtitleUri: Uri? = null
 
     @Volatile
+    var currentEmbeddedSubsFile: java.io.File? = null
+
+    @Volatile
     var currentSubtitleName: String? = null
 
     @Volatile
@@ -36,6 +39,9 @@ class PocketCastServer(
 
     @Volatile
     var currentSubsUrl: String? = null
+
+    @Volatile
+    var currentSubsOffset: Double = 0.0
 
     @Volatile
     var fixAudioEnabled: Boolean = false
@@ -89,7 +95,14 @@ class PocketCastServer(
         currentMediaUrl = mediaUrl
         currentSubsUrl = subsUrl
         if (mediaUrl != null) {
-            sendCommand("load", mapOf("url" to mediaUrl, "subs" to subsUrl))
+            sendCommand(
+                "load",
+                mapOf(
+                    "url" to mediaUrl,
+                    "subs" to subsUrl,
+                    "subsOffset" to currentSubsOffset
+                )
+            )
         }
     }
 
@@ -127,6 +140,7 @@ class PocketCastServer(
             put("seq", currentSeq)
             put("mediaUrl", currentMediaUrl)
             put("subsUrl", currentSubsUrl)
+            put("subsOffset", currentSubsOffset)
             if (currentSeq > clientSeq && lastCommandJson != "{}") {
                 put("command", JSONObject(lastCommandJson))
             }
@@ -405,13 +419,19 @@ class PocketCastServer(
 
     private fun serveSubtitles(): Response {
         val subUri = currentSubtitleUri
-            ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No subtitles")
+        val embeddedFile = currentEmbeddedSubsFile
+        if (subUri == null && (embeddedFile == null || !embeddedFile.exists())) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No subtitles")
+        }
 
         return try {
-            val raw = context.contentResolver.openInputStream(subUri)?.bufferedReader()?.use { it.readText() }
-                ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Cannot read subtitles")
+            val raw = if (subUri != null) {
+                context.contentResolver.openInputStream(subUri)?.bufferedReader()?.use { it.readText() }
+            } else {
+                embeddedFile?.readText()
+            } ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Cannot read subtitles")
 
-            val name = currentSubtitleName ?: getFileName(subUri) ?: ""
+            val name = if (subUri != null) (currentSubtitleName ?: getFileName(subUri) ?: "") else "embedded.vtt"
             val vtt = if (name.endsWith(".vtt", ignoreCase = true) || raw.trimStart().startsWith("WEBVTT")) {
                 raw
             } else {
@@ -420,6 +440,7 @@ class PocketCastServer(
 
             val res = newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", vtt)
             res.addHeader("Access-Control-Allow-Origin", "*")
+            res.addHeader("Cache-Control", "no-store")
             res
         } catch (e: Exception) {
             newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Subtitle error: ${e.message}")

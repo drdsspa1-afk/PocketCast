@@ -5,20 +5,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PocketCast Receiver</title>
   <style>
+    :root {
+      --bg: #000000;
+      --surface: rgba(18, 21, 28, 0.88);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
       height: 100%;
-      background: #000000;
-      color: #ffffff;
-      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       overflow: hidden;
+      user-select: none;
     }
     #player {
       width: 100vw;
       height: 100vh;
       object-fit: contain;
       background: #000000;
+      cursor: pointer;
     }
     video::cue {
       background: rgba(0, 0, 0, 0.78);
@@ -31,7 +42,7 @@
     #overlay {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.78);
+      background: rgba(6, 8, 12, 0.82);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -42,30 +53,35 @@
       padding: 24px;
     }
     #overlay.floating {
-      inset: auto 0 28px 0;
+      inset: auto 0 88px 0;
       background: transparent;
       pointer-events: none;
     }
-    #overlay.floating .btn {
+    #overlay.floating .btn-primary {
       pointer-events: auto;
       padding: 12px 24px;
       font-size: 16px;
     }
     #overlay.hidden { display: none; }
-    .btn {
-      background: #6366f1;
+    .btn-primary {
+      background: var(--accent);
       color: #ffffff;
-      border: none;
+      border: 1px solid rgba(255, 255, 255, 0.16);
       border-radius: 999px;
-      padding: 18px 36px;
-      font-size: 20px;
+      padding: 16px 32px;
+      font-size: 18px;
       font-weight: 600;
       cursor: pointer;
-      box-shadow: 0 10px 30px rgba(99, 102, 241, 0.45);
+      transition: background 0.15s ease;
+    }
+    .btn-primary:hover, .btn-primary:focus-visible {
+      background: var(--accent-hover);
+      outline: 2px solid #93c5fd;
+      outline-offset: 2px;
     }
     .hint {
       margin-top: 14px;
-      color: #cbd5e1;
+      color: var(--muted);
       font-size: 14px;
     }
     #errorBanner {
@@ -73,25 +89,86 @@
       top: 16px;
       left: 50%;
       transform: translateX(-50%);
-      background: rgba(185, 28, 28, 0.92);
+      background: rgba(185, 28, 28, 0.94);
       color: #ffffff;
       padding: 10px 18px;
-      border-radius: 10px;
+      border-radius: 8px;
       font-size: 14px;
       z-index: 30;
       display: none;
       max-width: 90vw;
       text-align: center;
     }
+    #controls {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 14px;
+      z-index: 15;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    #controls.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .ctrl-btn {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 36px;
+    }
+    .ctrl-btn:hover, .ctrl-btn:focus-visible {
+      background: rgba(255, 255, 255, 0.18);
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    .ctrl-btn.accent {
+      background: var(--accent);
+      border-color: transparent;
+    }
+    .ctrl-btn.accent:hover {
+      background: var(--accent-hover);
+    }
+    .time-label {
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      color: var(--muted);
+      padding: 0 6px;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
   <video id="player" playsinline></video>
 
-  <div id="errorBanner"></div>
+  <div id="errorBanner" role="alert"></div>
+
+  <div id="controls" aria-label="Player controls">
+    <button class="ctrl-btn" id="ctrlRewind" type="button" aria-label="Rewind 10 seconds">-10s</button>
+    <button class="ctrl-btn accent" id="ctrlPlayPause" type="button" aria-label="Play or Pause">Play</button>
+    <button class="ctrl-btn" id="ctrlForward" type="button" aria-label="Forward 10 seconds">+10s</button>
+    <span class="time-label" id="ctrlTime">00:00 / 00:00</span>
+    <button class="ctrl-btn" id="ctrlMute" type="button" aria-label="Mute or Unmute">Mute</button>
+    <button class="ctrl-btn" id="ctrlFullscreen" type="button" aria-label="Toggle Fullscreen">Fullscreen</button>
+  </div>
 
   <div id="overlay">
-    <button class="btn" id="enableBtn">Tap to Enable Audio &amp; Fullscreen</button>
+    <button class="btn-primary" id="enableBtn" type="button">Tap to Enable Audio &amp; Fullscreen</button>
     <p class="hint" id="statusHint">Waiting for PocketCast remote...</p>
   </div>
 
@@ -102,12 +179,52 @@
     const statusHint = document.getElementById('statusHint');
     const errorBanner = document.getElementById('errorBanner');
 
+    const controls = document.getElementById('controls');
+    const ctrlPlayPause = document.getElementById('ctrlPlayPause');
+    const ctrlRewind = document.getElementById('ctrlRewind');
+    const ctrlForward = document.getElementById('ctrlForward');
+    const ctrlMute = document.getElementById('ctrlMute');
+    const ctrlFullscreen = document.getElementById('ctrlFullscreen');
+    const ctrlTime = document.getElementById('ctrlTime');
+
     let ws = null;
     let wsConnected = false;
     let userInteracted = false;
     let lastSeq = 0;
     let currentLoadedUrl = '';
     let lastReportTime = 0;
+    let activeSubsUrl = null;
+    let subsOffset = 0;
+    let hideControlsTimer = null;
+
+    function formatTime(sec) {
+      if (!isFinite(sec) || sec < 0) sec = 0;
+      const total = Math.floor(sec);
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const pad = n => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    }
+
+    function updateControlBar() {
+      ctrlPlayPause.textContent = video.paused ? 'Play' : 'Pause';
+      ctrlMute.textContent = video.muted ? 'Unmute' : 'Mute';
+      ctrlTime.textContent = `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
+    }
+
+    function showControlsTemporarily() {
+      controls.classList.add('visible');
+      if (hideControlsTimer) clearTimeout(hideControlsTimer);
+      hideControlsTimer = setTimeout(() => {
+        if (!video.paused) {
+          controls.classList.remove('visible');
+        }
+      }, 3000);
+    }
+
+    document.addEventListener('mousemove', showControlsTemporarily);
+    document.addEventListener('touchstart', showControlsTemporarily);
 
     function showError(msg) {
       if (!msg) {
@@ -116,6 +233,19 @@
       }
       errorBanner.textContent = msg;
       errorBanner.style.display = 'block';
+    }
+
+    function toggleFullscreen() {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        const el = document.documentElement;
+        if (el.requestFullscreen) {
+          el.requestFullscreen().catch(() => {});
+        } else if (el.webkitRequestFullscreen) {
+          el.webkitRequestFullscreen();
+        }
+      }
     }
 
     function enableAudioAndFullscreen() {
@@ -133,17 +263,62 @@
         }
       } catch (e) {}
 
-      const el = document.documentElement;
-      if (el.requestFullscreen) {
-        el.requestFullscreen().catch(() => {});
-      } else if (el.webkitRequestFullscreen) {
-        el.webkitRequestFullscreen();
+      if (!document.fullscreenElement) {
+        toggleFullscreen();
       }
       if (video.src) {
         video.play().catch(() => {});
       }
+      updateControlBar();
       sendStatus();
+      showControlsTemporarily();
     }
+
+    function togglePlayPause() {
+      if (!video.src) return;
+      if (video.paused) {
+        tryPlay();
+      } else {
+        video.pause();
+      }
+      showControlsTemporarily();
+    }
+
+    video.addEventListener('click', () => {
+      if (!userInteracted) {
+        enableAudioAndFullscreen();
+      } else {
+        togglePlayPause();
+      }
+    });
+
+    ctrlPlayPause.addEventListener('click', (e) => {
+      e.stopPropagation();
+      userInteracted = true;
+      togglePlayPause();
+    });
+    ctrlRewind.addEventListener('click', (e) => {
+      e.stopPropagation();
+      video.currentTime = Math.max(0, video.currentTime - 10);
+      showControlsTemporarily();
+    });
+    ctrlForward.addEventListener('click', (e) => {
+      e.stopPropagation();
+      video.currentTime = Math.max(0, video.currentTime + 10);
+      showControlsTemporarily();
+    });
+    ctrlMute.addEventListener('click', (e) => {
+      e.stopPropagation();
+      video.muted = !video.muted;
+      updateControlBar();
+      sendStatus();
+      showControlsTemporarily();
+    });
+    ctrlFullscreen.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleFullscreen();
+      showControlsTemporarily();
+    });
 
     overlay.addEventListener('click', enableAudioAndFullscreen);
     enableBtn.addEventListener('click', (e) => {
@@ -151,10 +326,32 @@
       enableAudioAndFullscreen();
     });
 
-    // Support TV/projector remote OK / Enter / Space keys to unmute & fullscreen
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
-        enableAudioAndFullscreen();
+      if (e.key === 'Enter') {
+        if (!overlay.classList.contains('hidden')) {
+          enableAudioAndFullscreen();
+        } else {
+          togglePlayPause();
+        }
+      } else if (e.key === ' ' || e.key === 'k' || e.key === 'K' || e.key === 'MediaPlayPause') {
+        e.preventDefault();
+        if (!userInteracted) {
+          enableAudioAndFullscreen();
+        } else {
+          togglePlayPause();
+        }
+      } else if (e.key === 'ArrowLeft') {
+        video.currentTime = Math.max(0, video.currentTime - 10);
+        showControlsTemporarily();
+      } else if (e.key === 'ArrowRight') {
+        video.currentTime = Math.max(0, video.currentTime + 10);
+        showControlsTemporarily();
+      } else if (e.key === 'm' || e.key === 'M') {
+        video.muted = !video.muted;
+        updateControlBar();
+        sendStatus();
+      } else if (e.key === 'f' || e.key === 'F') {
+        toggleFullscreen();
       }
     });
 
@@ -164,7 +361,7 @@
       audioCheckTimer = setTimeout(() => {
         if (!video.paused && !video.muted && video.currentTime > 1.0) {
           if (typeof video.webkitAudioDecodedByteCount === 'number' && video.webkitAudioDecodedByteCount === 0) {
-            const msg = 'Video is playing without sound: audio codec (e.g. AC3/DTS) is not supported by this browser.';
+            const msg = 'No browser-supported audio track. Enable "Fix Audio (Force AAC)" in the app.';
             showError(msg);
             sendStatus(msg);
           }
@@ -183,15 +380,16 @@
           overlay.classList.add('hidden');
           overlay.classList.remove('floating');
         }
+        updateControlBar();
         scheduleAudioCheck();
       }).catch(() => {
-        // Autoplay blocked before tap: start muted & float unmute pill so video is visible
         video.muted = true;
         video.play().then(() => {
           enableBtn.textContent = 'Tap or Press OK to Unmute';
           statusHint.textContent = '';
           overlay.classList.remove('hidden');
           overlay.classList.add('floating');
+          updateControlBar();
         }).catch(() => {
           overlay.classList.remove('hidden');
           overlay.classList.remove('floating');
@@ -199,19 +397,60 @@
       });
     }
 
+    function applySubtitleOffset(offsetSec) {
+      subsOffset = typeof offsetSec === 'number' ? offsetSec : 0;
+      const tracks = video.querySelectorAll('track');
+      tracks.forEach(t => {
+        const textTrack = t.track;
+        if (!textTrack || !textTrack.cues) return;
+        for (let i = 0; i < textTrack.cues.length; i++) {
+          const cue = textTrack.cues[i];
+          if (typeof cue._origStart !== 'number') {
+            cue._origStart = cue.startTime;
+            cue._origEnd = cue.endTime;
+          }
+          cue.startTime = Math.max(0, cue._origStart + subsOffset);
+          cue.endTime = Math.max(0, cue._origEnd + subsOffset);
+        }
+      });
+    }
+
+    function applyShowingMode() {
+      const tracks = video.querySelectorAll('track');
+      tracks.forEach(t => {
+        if (t.track) {
+          t.track.mode = 'showing';
+        }
+      });
+      applySubtitleOffset(subsOffset);
+    }
+
     function setSubtitles(subsUrl) {
+      activeSubsUrl = subsUrl || null;
+      if (video.textTracks) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = 'disabled';
+        }
+      }
       const existing = video.querySelectorAll('track');
       existing.forEach(t => t.remove());
       if (!subsUrl) return;
+
       const track = document.createElement('track');
       track.kind = 'subtitles';
       track.label = 'Subtitles';
       track.srclang = 'en';
       track.src = subsUrl;
       track.default = true;
+      track.addEventListener('load', () => {
+        if (track.track) {
+          track.track.mode = 'showing';
+          applySubtitleOffset(subsOffset);
+        }
+      });
       video.appendChild(track);
-      if (video.textTracks && video.textTracks.length > 0) {
-        video.textTracks[0].mode = 'showing';
+      if (track.track) {
+        track.track.mode = 'showing';
       }
     }
 
@@ -245,13 +484,31 @@
       fetch('/report?' + q.toString()).catch(() => {});
     }
 
-    video.addEventListener('timeupdate', () => sendStatus());
-    video.addEventListener('play', () => sendStatus());
-    video.addEventListener('pause', () => sendStatus());
-    video.addEventListener('volumechange', () => sendStatus());
-    video.addEventListener('loadedmetadata', () => sendStatus());
+    video.addEventListener('timeupdate', () => {
+      updateControlBar();
+      sendStatus();
+    });
+    video.addEventListener('play', () => {
+      updateControlBar();
+      sendStatus();
+      showControlsTemporarily();
+    });
+    video.addEventListener('pause', () => {
+      updateControlBar();
+      sendStatus();
+      controls.classList.add('visible');
+    });
+    video.addEventListener('volumechange', () => {
+      updateControlBar();
+      sendStatus();
+    });
+    video.addEventListener('loadedmetadata', () => {
+      if (activeSubsUrl) applyShowingMode();
+      updateControlBar();
+      sendStatus();
+    });
     video.addEventListener('error', () => {
-      const msg = 'Cannot play this video in browser (unsupported codec/format or unreachable URL).';
+      const msg = 'Cannot play this video in browser. Enable "Fix Audio (Force AAC)" in the app.';
       showError(msg);
       statusHint.textContent = msg;
       sendStatus(msg);
@@ -268,10 +525,11 @@
         case 'load':
           if (msg.url && msg.url !== currentLoadedUrl) {
             currentLoadedUrl = msg.url;
+            if (typeof msg.subsOffset === 'number') subsOffset = msg.subsOffset;
             statusHint.textContent = 'Video loaded — starting playback...';
             video.src = msg.url;
-            setSubtitles(msg.subs || null);
             video.load();
+            setSubtitles(msg.subs || null);
             tryPlay();
           }
           break;
@@ -287,6 +545,7 @@
           } else if (typeof msg.delta === 'number') {
             video.currentTime = Math.max(0, video.currentTime + msg.delta);
           }
+          updateControlBar();
           sendStatus();
           break;
         case 'volume':
@@ -300,9 +559,14 @@
           } else {
             video.muted = !video.muted;
           }
+          updateControlBar();
           break;
         case 'subs':
+          if (typeof msg.subsOffset === 'number') subsOffset = msg.subsOffset;
           setSubtitles(msg.url || null);
+          break;
+        case 'subsOffset':
+          applySubtitleOffset(msg.offset);
           break;
       }
     }
@@ -333,14 +597,22 @@
       }
     }
 
-    // HTTP polling fallback in case WebSocket is blocked/unsupported on projector browser
     function pollFallback() {
       if (wsConnected) return;
       fetch('/poll?seq=' + lastSeq, { cache: 'no-store' })
         .then(r => r.json())
         .then(data => {
+          if (typeof data.subsOffset === 'number' && data.subsOffset !== subsOffset) {
+            applySubtitleOffset(data.subsOffset);
+          }
           if (data.mediaUrl && data.mediaUrl !== currentLoadedUrl) {
-            handleCommand({ type: 'load', url: data.mediaUrl, subs: data.subsUrl || null, seq: data.seq });
+            handleCommand({
+              type: 'load',
+              url: data.mediaUrl,
+              subs: data.subsUrl || null,
+              subsOffset: data.subsOffset || 0,
+              seq: data.seq
+            });
           } else if (data.command) {
             handleCommand(data.command);
           }

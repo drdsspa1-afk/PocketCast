@@ -14,7 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.provider.OpenableColumns
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,9 +23,15 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.pocketcast.app.databinding.ActivityMainBinding
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val PREFS_NAME = "pocketcast_prefs"
+        private const val KEY_SUBS_TREE_URI = "auto_subs_tree_uri"
+    }
 
     private lateinit var binding: ActivityMainBinding
     private var castService: PocketCastService? = null
@@ -39,7 +44,9 @@ class MainActivity : AppCompatActivity() {
     private var currentDuration = 0.0
     private var isUserSeeking = false
     private var subtitleUri: Uri? = null
+    private var embeddedSubsFile: File? = null
     private var subtitleName: String? = null
+    private var subsOffsetSeconds = 0.0
     private var lastErrorShown: String? = null
 
     private val serviceConnection = object : ServiceConnection {
@@ -48,23 +55,17 @@ class MainActivity : AppCompatActivity() {
             castService = binder.getService().apply {
                 onStatusUpdate = { json -> runOnUiThread { handleStatusUpdate(json) } }
                 onClientCountChanged = { count ->
-                    runOnUiThread {
-                        if (serverError != null) {
-                            binding.tvConnectionStatus.text = "Server error: $serverError"
-                        } else {
-                            binding.tvConnectionStatus.text = "$count TV${if (count == 1) "" else "s"} connected"
-                        }
-                    }
+                    runOnUiThread { updateConnectionBadge(count, serverError) }
                 }
             }
             isBound = true
             val err = castService?.serverError
             if (err != null) {
-                binding.tvConnectionStatus.text = "Server error: $err"
                 Toast.makeText(this@MainActivity, "Server error: $err", Toast.LENGTH_LONG).show()
             }
+            updateConnectionBadge(castService?.connectedClientCount ?: 0, err)
             updateServerUrlUi(castService?.refreshServerUrl() ?: "http://127.0.0.1:8080/tv")
-            castService?.setFixAudio(binding.switchFixAudio.isChecked, subtitleUri != null && subsEnabled)
+            castService?.setFixAudio(binding.switchFixAudio.isChecked, hasAnySubtitles() && subsEnabled)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -83,13 +84,23 @@ class MainActivity : AppCompatActivity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: Exception) {}
-            val name = getDisplayName(uri) ?: "Selected Video"
+
+            val name = SubtitleHelper.getDisplayName(this, uri) ?: "Selected Video"
             hasMediaLoaded = true
             isPaused = false
             lastErrorShown = null
+            subtitleUri = null
+            embeddedSubsFile = null
+            subtitleName = null
+            subsOffsetSeconds = 0.0
+            updateSubOffsetUi()
+            binding.btnPickSubs.text = "Subtitles"
+            binding.tvSubtitleStatus.text = "Subtitles: Checking same-name / embedded..."
             binding.btnPlayPause.text = "Pause"
             binding.tvSelectedMedia.text = "Playing: $name"
-            castService?.loadLocalVideo(uri, subtitleUri != null && subsEnabled)
+
+            castService?.setSubtitles(null, null)
+            castService?.loadLocalVideo(uri, false)
 
             Thread {
                 val info = MediaProbe.inspectMedia(applicationContext, uri)
@@ -106,9 +117,44 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(
                             this,
-                            "Detected $reason — turn ON \"Fix Audio (Force AAC)\" to transcode for browser.",
+                            "Detected $reason — turn ON \"Fix Audio & Format\" to transcode for browser.",
                             Toast.LENGTH_LONG
                         ).show()
+                    }
+                }
+
+                // 1. Try same-name external .vtt/.srt in saved Auto-Subs folder
+                val treeUri = getSavedSubsTreeUri()
+                val matched = if (treeUri != null) {
+                    SubtitleHelper.findMatchingSubtitleInTree(applicationContext, treeUri, name)
+                } else {
+                    null
+                }
+
+                if (matched != null) {
+                    runOnUiThread {
+                        subtitleUri = matched.first
+                        subtitleName = matched.second
+                        subsEnabled = true
+                        binding.btnToggleSubs.alpha = 1.0f
+                        binding.btnPickSubs.text = "Subs: Auto"
+                        binding.tvSubtitleStatus.text = "Subtitles (Auto): ${matched.second}"
+                        castService?.setSubtitles(matched.first, matched.second)
+                    }
+                } else {
+                    // 2. Try extracting innate/embedded subtitles automatically
+                    val extracted = SubtitleHelper.extractEmbeddedSubtitlesToVtt(applicationContext, uri)
+                    runOnUiThread {
+                        if (extracted != null) {
+                            embeddedSubsFile = extracted
+                            subsEnabled = true
+                            binding.btnToggleSubs.alpha = 1.0f
+                            binding.btnPickSubs.text = "Subs: Innate"
+                            binding.tvSubtitleStatus.text = "Subtitles: Embedded track (auto)"
+                            castService?.setEmbeddedSubtitles(extracted)
+                        } else {
+                            binding.tvSubtitleStatus.text = "Subtitles: None found (tap Subtitles to pick)"
+                        }
                     }
                 }
             }.start()
@@ -126,12 +172,37 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (_: Exception) {}
             subtitleUri = uri
-            subtitleName = getDisplayName(uri) ?: "subtitles.srt"
+            embeddedSubsFile = null
+            subtitleName = SubtitleHelper.getDisplayName(this, uri) ?: "subtitles.srt"
             subsEnabled = true
             binding.btnToggleSubs.alpha = 1.0f
             binding.btnPickSubs.text = "Subs: Loaded"
+            binding.tvSubtitleStatus.text = "Subtitles: $subtitleName"
             castService?.setSubtitles(uri, subtitleName)
             Toast.makeText(this, "Loaded subtitles: $subtitleName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val pickSubsFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SUBS_TREE_URI, treeUri.toString())
+                .apply()
+            binding.btnSubsFolder.text = "Folder Set"
+            Toast.makeText(
+                this,
+                "Auto-Subs folder saved! Same-name .srt/.vtt files will load automatically.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -143,6 +214,10 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        if (getSavedSubsTreeUri() != null) {
+            binding.btnSubsFolder.text = "Folder Set"
+        }
 
         requestNotificationPermissionIfNeeded()
         startAndBindService()
@@ -161,6 +236,31 @@ class MainActivity : AppCompatActivity() {
         if (isBound) {
             unbindService(serviceConnection)
             isBound = false
+        }
+    }
+
+    private fun hasAnySubtitles(): Boolean = subtitleUri != null || embeddedSubsFile != null
+
+    private fun getSavedSubsTreeUri(): Uri? {
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SUBS_TREE_URI, null) ?: return null
+        return try {
+            Uri.parse(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updateConnectionBadge(count: Int, serverError: String?) {
+        if (serverError != null) {
+            binding.tvConnectionStatus.text = "Server error: $serverError"
+            binding.tvConnectionStatus.setTextColor(Color.parseColor("#FCA5A5"))
+        } else if (count > 0) {
+            binding.tvConnectionStatus.text = "$count TV${if (count == 1) "" else "s"} connected"
+            binding.tvConnectionStatus.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.tvConnectionStatus.text = "0 TVs connected"
+            binding.tvConnectionStatus.setTextColor(Color.parseColor("#9CA3AF"))
         }
     }
 
@@ -203,10 +303,14 @@ class MainActivity : AppCompatActivity() {
             pickSubtitleLauncher.launch(arrayOf("*/*"))
         }
 
+        binding.btnSubsFolder.setOnClickListener {
+            pickSubsFolderLauncher.launch(null)
+        }
+
         binding.switchFixAudio.setOnCheckedChangeListener { _, isChecked ->
-            castService?.setFixAudio(isChecked, subtitleUri != null && subsEnabled)
-            val mode = if (isChecked) "ON (Force AAC stream)" else "OFF (Direct Range stream)"
-            Toast.makeText(this, "Fix Audio: $mode", Toast.LENGTH_SHORT).show()
+            castService?.setFixAudio(isChecked, hasAnySubtitles() && subsEnabled)
+            val mode = if (isChecked) "ON (Force AAC / H.264)" else "OFF (Direct Range stream)"
+            Toast.makeText(this, "Fix Audio & Format: $mode", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnCastUrl.setOnClickListener {
@@ -222,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             isPaused = false
             binding.btnPlayPause.text = "Pause"
             binding.tvSelectedMedia.text = "Casting: $url"
-            castService?.loadWebUrl(url, subtitleUri != null && subsEnabled)
+            castService?.loadWebUrl(url, hasAnySubtitles() && subsEnabled)
         }
 
         binding.btnPlayPause.setOnClickListener {
@@ -259,12 +363,27 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleSubs.setOnClickListener {
             subsEnabled = !subsEnabled
-            if (subsEnabled && subtitleUri != null) {
-                castService?.setSubtitles(subtitleUri, subtitleName)
+            if (subsEnabled) {
+                if (subtitleUri != null) {
+                    castService?.setSubtitles(subtitleUri, subtitleName)
+                } else if (embeddedSubsFile != null) {
+                    castService?.setEmbeddedSubtitles(embeddedSubsFile)
+                }
             } else {
                 castService?.sendCommand("subs", mapOf("url" to null))
             }
             binding.btnToggleSubs.alpha = if (subsEnabled) 1.0f else 0.45f
+        }
+
+        // Subtitle timing sync controls
+        binding.btnSubMinus1.setOnClickListener { adjustSubOffset(-1.0) }
+        binding.btnSubMinusHalf.setOnClickListener { adjustSubOffset(-0.5) }
+        binding.btnSubPlusHalf.setOnClickListener { adjustSubOffset(0.5) }
+        binding.btnSubPlus1.setOnClickListener { adjustSubOffset(1.0) }
+        binding.tvSubOffset.setOnClickListener {
+            subsOffsetSeconds = 0.0
+            updateSubOffsetUi()
+            castService?.setSubsOffset(0.0)
         }
 
         binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -300,12 +419,25 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun adjustSubOffset(delta: Double) {
+        subsOffsetSeconds = Math.round((subsOffsetSeconds + delta) * 10.0) / 10.0
+        updateSubOffsetUi()
+        castService?.setSubsOffset(subsOffsetSeconds)
+    }
+
+    private fun updateSubOffsetUi() {
+        val sign = if (subsOffsetSeconds > 0) "+" else ""
+        binding.tvSubOffset.text = String.format(Locale.US, "%s%.1fs", sign, subsOffsetSeconds)
+    }
+
     private fun handleStatusUpdate(json: JSONObject) {
         val error = json.optString("error", "")
         if (error.isNotEmpty() && error != lastErrorShown) {
             lastErrorShown = error
             Toast.makeText(this, error, Toast.LENGTH_LONG).show()
         }
+
+        if (!json.has("currentTime")) return
 
         val currentTime = json.optDouble("currentTime", 0.0)
         val duration = json.optDouble("duration", 0.0)
@@ -341,13 +473,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return bitmap
-    }
-
-    private fun getDisplayName(uri: Uri): String? {
-        return contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-        }
     }
 
     private fun formatTime(seconds: Double): String {

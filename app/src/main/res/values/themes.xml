@@ -1,10 +1,14 @@
 <resources>
     <style name="Theme.PocketCast" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#6366F1</item>
+        <item name="colorPrimary">#3B82F6</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSurface">#0F1115</item>
-        <item name="android:colorBackground">#090A0D</item>
-        <item name="android:statusBarColor">#090A0D</item>
-        <item name="android:navigationBarColor">#090A0D</item>
+        <item name="colorSecondaryContainer">#1E293B</item>
+        <item name="colorOnSecondaryContainer">#E2E8F0</item>
+        <item name="colorSurface">#12151C</item>
+        <item name="colorOnSurface">#F3F4F6</item>
+        <item name="colorOutline">#252A36</item>
+        <item name="android:colorBackground">#0A0C10</item>
+        <item name="android:statusBarColor">#0A0C10</item>
+        <item name="android:navigationBarColor">#0A0C10</item>
     </style>
 </resources>

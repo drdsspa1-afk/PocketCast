@@ -137,10 +137,31 @@ class PocketCastService : Service() {
 
     fun setSubtitles(uri: Uri?, name: String?) {
         server?.currentSubtitleUri = uri
+        server?.currentEmbeddedSubsFile = null
         server?.currentSubtitleName = name
         val subsUrl = if (uri != null) "/subs.vtt?t=${System.currentTimeMillis()}" else null
         server?.currentSubsUrl = subsUrl
-        server?.sendCommand("subs", mapOf("url" to subsUrl))
+        server?.sendCommand(
+            "subs",
+            mapOf("url" to subsUrl, "subsOffset" to (server?.currentSubsOffset ?: 0.0))
+        )
+    }
+
+    fun setEmbeddedSubtitles(file: java.io.File?) {
+        server?.currentSubtitleUri = null
+        server?.currentEmbeddedSubsFile = file
+        server?.currentSubtitleName = if (file != null) "Embedded Subtitles" else null
+        val subsUrl = if (file != null) "/subs.vtt?t=${System.currentTimeMillis()}" else null
+        server?.currentSubsUrl = subsUrl
+        server?.sendCommand(
+            "subs",
+            mapOf("url" to subsUrl, "subsOffset" to (server?.currentSubsOffset ?: 0.0))
+        )
+    }
+
+    fun setSubsOffset(offsetSeconds: Double) {
+        server?.currentSubsOffset = offsetSeconds
+        server?.sendCommand("subsOffset", mapOf("offset" to offsetSeconds))
     }
 
     fun sendCommand(type: String, payload: Map<String, Any?> = emptyMap()) {
