@@ -138,6 +138,16 @@
             android:textColor="#94A3B8"
             android:textSize="13sp" />
 
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchFixAudio"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:checked="false"
+            android:text="Fix Audio (Force AAC)"
+            android:textColor="#E2E8F0"
+            android:textSize="14sp" />
+
         <!-- Cast Web URL -->
         <LinearLayout
             android:layout_width="match_parent"

@@ -114,13 +114,23 @@ class PocketCastService : Service() {
     }
 
     fun loadLocalVideo(uri: Uri, hasSubtitles: Boolean) {
+        server?.cancelActiveTranscode()
         server?.currentVideoUri = uri
         val mediaUrl = "/video?t=${System.currentTimeMillis()}"
         val subsUrl = if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
         server?.setCurrentMedia(mediaUrl, subsUrl)
     }
 
+    fun setFixAudio(enabled: Boolean, hasSubtitles: Boolean) {
+        server?.fixAudioEnabled = enabled
+        val uri = server?.currentVideoUri
+        if (uri != null) {
+            loadLocalVideo(uri, hasSubtitles)
+        }
+    }
+
     fun loadWebUrl(url: String, hasSubtitles: Boolean) {
+        server?.cancelActiveTranscode()
         val subsUrl = if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
         server?.setCurrentMedia(url, subsUrl)
     }

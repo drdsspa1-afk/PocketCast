@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Server error: $err", Toast.LENGTH_LONG).show()
             }
             updateServerUrlUi(castService?.refreshServerUrl() ?: "http://127.0.0.1:8080/tv")
+            castService?.setFixAudio(binding.switchFixAudio.isChecked, subtitleUri != null && subsEnabled)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -191,6 +192,12 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnPickSubs.setOnClickListener {
             pickSubtitleLauncher.launch(arrayOf("*/*"))
+        }
+
+        binding.switchFixAudio.setOnCheckedChangeListener { _, isChecked ->
+            castService?.setFixAudio(isChecked, subtitleUri != null && subsEnabled)
+            val mode = if (isChecked) "ON (Force AAC stream)" else "OFF (Direct Range stream)"
+            Toast.makeText(this, "Fix Audio: $mode", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnCastUrl.setOnClickListener {

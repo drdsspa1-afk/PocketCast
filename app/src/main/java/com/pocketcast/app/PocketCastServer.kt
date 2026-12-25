@@ -3,10 +3,13 @@ package com.pocketcast.app
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegKitConfig
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArraySet
@@ -34,7 +37,13 @@ class PocketCastServer(
     var currentSubsUrl: String? = null
 
     @Volatile
+    var fixAudioEnabled: Boolean = false
+
+    @Volatile
     private var lastCommandJson: String = "{}"
+
+    @Volatile
+    private var activeFfmpegSessionId: Long? = null
 
     private val commandSeq = AtomicLong(0L)
 
@@ -45,8 +54,18 @@ class PocketCastServer(
     private val sendExecutor = Executors.newSingleThreadExecutor()
 
     override fun stop() {
+        cancelActiveTranscode()
         super.stop()
         sendExecutor.shutdownNow()
+    }
+
+    fun cancelActiveTranscode() {
+        activeFfmpegSessionId?.let { id ->
+            try {
+                FFmpegKit.cancel(id)
+            } catch (_: Exception) {}
+        }
+        activeFfmpegSessionId = null
     }
 
     override fun serveHttp(session: IHTTPSession): Response {
@@ -150,6 +169,10 @@ class PocketCastServer(
         val videoUri = currentVideoUri
             ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No video selected")
 
+        if (fixAudioEnabled) {
+            return serveTranscodedVideo(session, videoUri)
+        }
+
         val mimeType = context.contentResolver.getType(videoUri) ?: guessVideoMime(videoUri)
         val afd = try {
             context.contentResolver.openAssetFileDescriptor(videoUri, "r")
@@ -249,6 +272,89 @@ class PocketCastServer(
             res.addHeader("Accept-Ranges", "bytes")
             res.addHeader("Access-Control-Allow-Origin", "*")
             return res
+        }
+    }
+
+    private fun serveTranscodedVideo(session: IHTTPSession, videoUri: Uri): Response {
+        if (session.method == Method.HEAD) {
+            val res = newFixedLengthResponse(
+                Response.Status.OK,
+                "video/mp4",
+                ByteArrayInputStream(ByteArray(0)),
+                0L
+            )
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            res.addHeader("Cache-Control", "no-store")
+            return res
+        }
+
+        cancelActiveTranscode()
+
+        return try {
+            val safInput = FFmpegKitConfig.getSafParameterForRead(context, videoUri)
+            val pipePath = FFmpegKitConfig.registerNewFFmpegPipe(context)
+
+            val args = arrayOf(
+                "-y",
+                "-i", safInput,
+                "-map", "0:v:0",
+                "-map", "0:a:0?",
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-ac", "2",
+                "-b:a", "192k",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4",
+                pipePath
+            )
+
+            val ffmpegSession = FFmpegKit.executeWithArgumentsAsync(args) {
+                try {
+                    FFmpegKitConfig.closeFFmpegPipe(pipePath)
+                } catch (_: Exception) {}
+            }
+            activeFfmpegSessionId = ffmpegSession.sessionId
+
+            val pipeStream = FfmpegPipeInputStream(
+                FileInputStream(pipePath),
+                ffmpegSession.sessionId,
+                pipePath
+            )
+
+            val res = newChunkedResponse(Response.Status.OK, "video/mp4", pipeStream)
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            res.addHeader("Cache-Control", "no-store")
+            res
+        } catch (e: Exception) {
+            newFixedLengthResponse(
+                Response.Status.INTERNAL_ERROR,
+                MIME_PLAINTEXT,
+                "FFmpeg stream error: ${e.message}"
+            )
+        }
+    }
+
+    private inner class FfmpegPipeInputStream(
+        private val delegate: FileInputStream,
+        private val sessionId: Long,
+        private val pipePath: String
+    ) : InputStream() {
+        override fun read(): Int = delegate.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
+
+        override fun close() {
+            try {
+                delegate.close()
+            } catch (_: Exception) {}
+            try {
+                FFmpegKit.cancel(sessionId)
+            } catch (_: Exception) {}
+            try {
+                FFmpegKitConfig.closeFFmpegPipe(pipePath)
+            } catch (_: Exception) {}
+            if (activeFfmpegSessionId == sessionId) {
+                activeFfmpegSessionId = null
+            }
         }
     }
 

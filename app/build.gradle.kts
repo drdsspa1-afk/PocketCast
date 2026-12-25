@@ -52,4 +52,7 @@ dependencies {
 
     // QR Code generation
     implementation("com.google.zxing:core:3.5.3")
+
+    // FFmpegKit for on-the-fly audio transcoding (Fix Audio / Force AAC)
+    implementation("com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1")
 }
