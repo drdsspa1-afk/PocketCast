@@ -6,10 +6,12 @@ import android.media.MediaFormat
 import android.net.Uri
 
 object MediaProbe {
-    data class AudioInfo(
+    data class MediaInfo(
+        val videoMime: String?,
+        val isH264Video: Boolean,
         val hasAudio: Boolean,
-        val mime: String?,
-        val isBrowserSupported: Boolean
+        val audioMime: String?,
+        val isBrowserSupportedAudio: Boolean
     )
 
     private val BROWSER_SUPPORTED_AUDIO = setOf(
@@ -20,30 +22,41 @@ object MediaProbe {
         "audio/flac"       // FLAC
     )
 
-    fun inspectAudio(context: Context, uri: Uri): AudioInfo {
+    fun inspectMedia(context: Context, uri: Uri): MediaInfo {
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(context, uri, null)
+            var videoMime: String? = null
             var audioMime: String? = null
+
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("audio/")) {
+                if (videoMime == null && mime.startsWith("video/")) {
+                    videoMime = mime
+                } else if (audioMime == null && mime.startsWith("audio/")) {
                     audioMime = mime
-                    break
                 }
             }
-            if (audioMime == null) {
-                AudioInfo(hasAudio = false, mime = null, isBrowserSupported = false)
-            } else {
-                AudioInfo(
-                    hasAudio = true,
-                    mime = audioMime,
-                    isBrowserSupported = audioMime.lowercase() in BROWSER_SUPPORTED_AUDIO
-                )
-            }
+
+            val isH264 = videoMime?.equals("video/avc", ignoreCase = true) == true
+            val audioSupported = audioMime != null && audioMime.lowercase() in BROWSER_SUPPORTED_AUDIO
+
+            MediaInfo(
+                videoMime = videoMime,
+                isH264Video = isH264,
+                hasAudio = audioMime != null,
+                audioMime = audioMime,
+                isBrowserSupportedAudio = audioSupported
+            )
         } catch (_: Exception) {
-            AudioInfo(hasAudio = true, mime = null, isBrowserSupported = true)
+            MediaInfo(
+                videoMime = null,
+                isH264Video = false,
+                hasAudio = true,
+                audioMime = null,
+                isBrowserSupportedAudio = true
+            )
         } finally {
             try {
                 extractor.release()

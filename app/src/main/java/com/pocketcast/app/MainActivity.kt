@@ -92,16 +92,23 @@ class MainActivity : AppCompatActivity() {
             castService?.loadLocalVideo(uri, subtitleUri != null && subsEnabled)
 
             Thread {
-                val audioInfo = MediaProbe.inspectAudio(applicationContext, uri)
-                if (!audioInfo.hasAudio) {
-                    runOnUiThread {
+                val info = MediaProbe.inspectMedia(applicationContext, uri)
+                val fixOn = binding.switchFixAudio.isChecked
+                runOnUiThread {
+                    if (!info.hasAudio) {
                         Toast.makeText(this, "This video file has no audio track.", Toast.LENGTH_LONG).show()
-                    }
-                } else if (!audioInfo.isBrowserSupported) {
-                    runOnUiThread {
-                        val msg = "Unsupported audio (${audioInfo.mime}) — browsers can't play AC3/DTS without transcoding to AAC."
-                        binding.tvSelectedMedia.text = "Playing (No Browser Audio: ${audioInfo.mime}): $name"
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    } else if (!fixOn && (!info.isH264Video || !info.isBrowserSupportedAudio)) {
+                        val reason = when {
+                            !info.isH264Video && !info.isBrowserSupportedAudio ->
+                                "${info.videoMime ?: "video"} + ${info.audioMime ?: "audio"}"
+                            !info.isH264Video -> "${info.videoMime ?: "non-H.264"} video"
+                            else -> "${info.audioMime ?: "unsupported"} audio"
+                        }
+                        Toast.makeText(
+                            this,
+                            "Detected $reason — turn ON \"Fix Audio (Force AAC)\" to transcode for browser.",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }.start()

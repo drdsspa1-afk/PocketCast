@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
+import com.arthenica.ffmpegkit.ReturnCode
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
 import org.json.JSONObject
@@ -291,27 +292,53 @@ class PocketCastServer(
         cancelActiveTranscode()
 
         return try {
+            val mediaInfo = MediaProbe.inspectMedia(context, videoUri)
             val safInput = FFmpegKitConfig.getSafParameterForRead(context, videoUri)
             val pipePath = FFmpegKitConfig.registerNewFFmpegPipe(context)
 
-            val args = arrayOf(
+            val argsList = mutableListOf(
                 "-y",
                 "-i", safInput,
                 "-map", "0:v:0",
-                "-map", "0:a:0?",
-                "-c:v", "copy",
-                "-c:a", "aac",
-                "-ac", "2",
-                "-b:a", "192k",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-f", "mp4",
-                pipePath
+                "-map", "0:a:0?"
             )
 
-            val ffmpegSession = FFmpegKit.executeWithArgumentsAsync(args) {
+            if (mediaInfo.isH264Video) {
+                argsList.addAll(listOf("-c:v", "copy"))
+            } else {
+                argsList.addAll(
+                    listOf(
+                        "-c:v", "libx264",
+                        "-preset", "ultrafast",
+                        "-tune", "zerolatency",
+                        "-pix_fmt", "yuv420p",
+                        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+                    )
+                )
+            }
+
+            argsList.addAll(
+                listOf(
+                    "-c:a", "aac",
+                    "-ac", "2",
+                    "-b:a", "192k",
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                    "-f", "mp4",
+                    pipePath
+                )
+            )
+
+            val ffmpegSession = FFmpegKit.executeWithArgumentsAsync(argsList.toTypedArray()) { completed ->
                 try {
                     FFmpegKitConfig.closeFFmpegPipe(pipePath)
                 } catch (_: Exception) {}
+                val rc = completed.returnCode
+                if (!ReturnCode.isSuccess(rc) && !ReturnCode.isCancel(rc)) {
+                    val err = JSONObject().apply {
+                        put("error", "Transcode failed (code ${rc?.value}): check file format")
+                    }
+                    onStatusUpdate?.invoke(err)
+                }
             }
             activeFfmpegSessionId = ffmpegSession.sessionId
 
