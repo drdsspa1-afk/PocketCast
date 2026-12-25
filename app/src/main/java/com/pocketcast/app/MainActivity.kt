@@ -1,0 +1,280 @@
+package com.pocketcast.app
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.provider.OpenableColumns
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.pocketcast.app.databinding.ActivityMainBinding
+import org.json.JSONObject
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private var castService: PocketCastService? = null
+    private var isBound = false
+
+    private var isPaused = true
+    private var isMuted = false
+    private var subsEnabled = true
+    private var currentDuration = 0.0
+    private var isUserSeeking = false
+    private var subtitleUri: Uri? = null
+    private var subtitleName: String? = null
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as PocketCastService.LocalBinder
+            castService = binder.getService().apply {
+                onStatusUpdate = { json -> runOnUiThread { handleStatusUpdate(json) } }
+                onClientCountChanged = { count ->
+                    runOnUiThread {
+                        binding.tvConnectionStatus.text = "$count TV${if (count == 1) "" else "s"} connected"
+                    }
+                }
+            }
+            isBound = true
+            updateServerUrlUi(castService?.serverUrl ?: "http://127.0.0.1:8080/tv")
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            isBound = false
+            castService = null
+        }
+    }
+
+    private val pickVideoLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            val name = getDisplayName(uri) ?: "Selected Video"
+            binding.tvSelectedMedia.text = "Playing: $name"
+            castService?.loadLocalVideo(uri, subtitleUri != null && subsEnabled)
+        }
+    }
+
+    private val pickSubtitleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            subtitleUri = uri
+            subtitleName = getDisplayName(uri) ?: "subtitles.srt"
+            subsEnabled = true
+            castService?.setSubtitles(uri, subtitleName)
+            Toast.makeText(this, "Loaded subtitles: $subtitleName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        requestNotificationPermissionIfNeeded()
+        startAndBindService()
+        setupListeners()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isBound) {
+            unbindService(serviceConnection)
+            isBound = false
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun startAndBindService() {
+        val intent = Intent(this, PocketCastService::class.java)
+        ContextCompat.startForegroundService(this, intent)
+        bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+    }
+
+    private fun setupListeners() {
+        binding.btnCopyUrl.setOnClickListener {
+            val url = binding.tvServerUrl.text.toString()
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("PocketCast URL", url))
+            Toast.makeText(this, "Copied $url", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnPickVideo.setOnClickListener {
+            pickVideoLauncher.launch(arrayOf("video/*", "application/octet-stream"))
+        }
+
+        binding.btnPickSubs.setOnClickListener {
+            pickSubtitleLauncher.launch(arrayOf("*/*"))
+        }
+
+        binding.btnCastUrl.setOnClickListener {
+            val url = binding.etWebUrl.text?.toString()?.trim().orEmpty()
+            if (url.isNotEmpty()) {
+                binding.tvSelectedMedia.text = "Casting: $url"
+                castService?.loadWebUrl(url, subtitleUri != null && subsEnabled)
+            }
+        }
+
+        binding.btnPlayPause.setOnClickListener {
+            if (isPaused) {
+                castService?.sendCommand("play")
+            } else {
+                castService?.sendCommand("pause")
+            }
+        }
+
+        binding.btnRewind.setOnClickListener {
+            castService?.sendCommand("seek", mapOf("delta" to -10.0))
+        }
+
+        binding.btnForward.setOnClickListener {
+            castService?.sendCommand("seek", mapOf("delta" to 10.0))
+        }
+
+        binding.btnMute.setOnClickListener {
+            isMuted = !isMuted
+            castService?.sendCommand("mute", mapOf("muted" to isMuted))
+            binding.btnMute.text = if (isMuted) "Unmute" else "Mute"
+        }
+
+        binding.btnToggleSubs.setOnClickListener {
+            subsEnabled = !subsEnabled
+            if (subsEnabled && subtitleUri != null) {
+                castService?.setSubtitles(subtitleUri, subtitleName)
+            } else {
+                castService?.sendCommand("subs", mapOf("url" to null))
+            }
+            binding.btnToggleSubs.alpha = if (subsEnabled) 1.0f else 0.45f
+        }
+
+        binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && currentDuration > 0) {
+                    val target = (progress / 1000.0) * currentDuration
+                    binding.tvCurrentTime.text = formatTime(target)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserSeeking = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isUserSeeking = false
+                if (currentDuration > 0 && seekBar != null) {
+                    val target = (seekBar.progress / 1000.0) * currentDuration
+                    castService?.sendCommand("seek", mapOf("time" to target))
+                }
+            }
+        })
+
+        binding.volumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    castService?.sendCommand("volume", mapOf("value" to progress / 100.0))
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+    }
+
+    private fun handleStatusUpdate(json: JSONObject) {
+        val currentTime = json.optDouble("currentTime", 0.0)
+        val duration = json.optDouble("duration", 0.0)
+        isPaused = json.optBoolean("paused", true)
+        isMuted = json.optBoolean("muted", false)
+        val volume = json.optDouble("volume", 1.0)
+
+        currentDuration = duration
+        binding.btnPlayPause.text = if (isPaused) "Play" else "Pause"
+        binding.btnMute.text = if (isMuted) "Unmute" else "Mute"
+        binding.tvDuration.text = formatTime(duration)
+
+        if (!isUserSeeking) {
+            binding.tvCurrentTime.text = formatTime(currentTime)
+            if (duration > 0) {
+                binding.seekBar.progress = ((currentTime / duration) * 1000).toInt().coerceIn(0, 1000)
+            }
+        }
+        binding.volumeBar.progress = (volume * 100).toInt().coerceIn(0, 100)
+    }
+
+    private fun updateServerUrlUi(url: String) {
+        binding.tvServerUrl.text = url
+        binding.ivQrCode.setImageBitmap(generateQrBitmap(url))
+    }
+
+    private fun generateQrBitmap(content: String, size: Int = 512): Bitmap {
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+        for (x in 0 until size) {
+            for (y in 0 until size) {
+                bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+            }
+        }
+        return bitmap
+    }
+
+    private fun getDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+
+    private fun formatTime(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0L)
+        val hrs = total / 3600
+        val mins = (total % 3600) / 60
+        val secs = total % 60
+        return if (hrs > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+        } else {
+            String.format(Locale.US, "%02d:%02d", mins, secs)
+        }
+    }
+}

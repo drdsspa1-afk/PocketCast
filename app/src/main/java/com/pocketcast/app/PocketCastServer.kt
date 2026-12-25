@@ -1,0 +1,286 @@
+package com.pocketcast.app
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoWSD
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CopyOnWriteArraySet
+
+class PocketCastServer(
+    private val context: Context,
+    hostname: String,
+    port: Int = 8080
+) : NanoWSD(hostname, port) {
+
+    @Volatile
+    var currentVideoUri: Uri? = null
+
+    @Volatile
+    var currentSubtitleUri: Uri? = null
+
+    @Volatile
+    var currentSubtitleName: String? = null
+
+    var onStatusUpdate: ((JSONObject) -> Unit)? = null
+    var onClientCountChanged: ((Int) -> Unit)? = null
+
+    private val sockets = CopyOnWriteArraySet<CastWebSocket>()
+
+    override fun serveHttp(session: IHTTPSession): Response {
+        val uri = session.uri ?: "/"
+        return when {
+            uri == "/tv" || uri == "/" -> serveTvHtml()
+            uri == "/video" -> serveVideo(session)
+            uri == "/subs.vtt" -> serveSubtitles()
+            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not Found")
+        }
+    }
+
+    override fun openWebSocket(handshake: IHTTPSession): WebSocket {
+        return CastWebSocket(handshake)
+    }
+
+    fun sendCommand(type: String, payload: Map<String, Any?> = emptyMap()) {
+        val json = JSONObject().apply {
+            put("type", type)
+            for ((k, v) in payload) {
+                put(k, v)
+            }
+        }
+        val text = json.toString()
+        for (ws in sockets) {
+            try {
+                if (ws.isOpen) {
+                    ws.send(text)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun serveTvHtml(): Response {
+        return try {
+            val html = context.assets.open("tv.html").bufferedReader().use { it.readText() }
+            newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+        } catch (e: Exception) {
+            newFixedLengthResponse(
+                Response.Status.INTERNAL_ERROR,
+                MIME_PLAINTEXT,
+                "Failed to load /tv: ${e.message}"
+            )
+        }
+    }
+
+    private fun serveVideo(session: IHTTPSession): Response {
+        val videoUri = currentVideoUri
+            ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No video selected")
+
+        val mimeType = context.contentResolver.getType(videoUri) ?: guessVideoMime(videoUri)
+        val afd = try {
+            context.contentResolver.openAssetFileDescriptor(videoUri, "r")
+        } catch (e: Exception) {
+            null
+        } ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Cannot open video")
+
+        val totalLength = afd.length
+        if (totalLength <= 0L) {
+            afd.close()
+            return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Unknown file size")
+        }
+
+        val rangeHeader = session.headers["range"]
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            val rangeSpec = rangeHeader.removePrefix("bytes=").split(",")[0].trim()
+            val parts = rangeSpec.split("-")
+            val start: Long
+            val end: Long
+
+            try {
+                if (parts[0].isEmpty()) {
+                    val suffix = parts[1].toLong()
+                    start = maxOf(0L, totalLength - suffix)
+                    end = totalLength - 1
+                } else {
+                    start = parts[0].toLong()
+                    end = if (parts.size > 1 && parts[1].isNotEmpty()) {
+                        minOf(parts[1].toLong(), totalLength - 1)
+                    } else {
+                        totalLength - 1
+                    }
+                }
+            } catch (e: NumberFormatException) {
+                afd.close()
+                return newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "Invalid Range")
+            }
+
+            if (start < 0 || start >= totalLength || start > end) {
+                afd.close()
+                val res = newFixedLengthResponse(
+                    Response.Status.RANGE_NOT_SATISFIABLE,
+                    MIME_PLAINTEXT,
+                    "Requested Range Not Satisfiable"
+                )
+                res.addHeader("Content-Range", "bytes */$totalLength")
+                return res
+            }
+
+            val contentLength = end - start + 1
+            val fis = afd.createInputStream()
+            try {
+                fis.channel.position(start)
+            } catch (_: Exception) {
+                skipFully(fis, start)
+            }
+
+            val boundedStream = BoundedInputStream(fis, contentLength) {
+                try { afd.close() } catch (_: Exception) {}
+            }
+
+            val res = newFixedLengthResponse(
+                Response.Status.PARTIAL_CONTENT,
+                mimeType,
+                boundedStream,
+                contentLength
+            )
+            res.addHeader("Accept-Ranges", "bytes")
+            res.addHeader("Content-Range", "bytes $start-$end/$totalLength")
+            res.addHeader("Content-Length", contentLength.toString())
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            return res
+        } else {
+            val fis = afd.createInputStream()
+            val boundedStream = BoundedInputStream(fis, totalLength) {
+                try { afd.close() } catch (_: Exception) {}
+            }
+            val res = newFixedLengthResponse(
+                Response.Status.OK,
+                mimeType,
+                boundedStream,
+                totalLength
+            )
+            res.addHeader("Accept-Ranges", "bytes")
+            res.addHeader("Content-Length", totalLength.toString())
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            return res
+        }
+    }
+
+    private fun serveSubtitles(): Response {
+        val subUri = currentSubtitleUri
+            ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "No subtitles")
+
+        return try {
+            val raw = context.contentResolver.openInputStream(subUri)?.bufferedReader()?.use { it.readText() }
+                ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Cannot read subtitles")
+
+            val name = currentSubtitleName ?: getFileName(subUri) ?: ""
+            val vtt = if (name.endsWith(".vtt", ignoreCase = true) || raw.trimStart().startsWith("WEBVTT")) {
+                raw
+            } else {
+                SubtitleConverter.srtToVtt(raw)
+            }
+
+            val res = newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", vtt)
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            res
+        } catch (e: Exception) {
+            newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Subtitle error: ${e.message}")
+        }
+    }
+
+    private fun getFileName(uri: Uri): String? {
+        return context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+
+    private fun guessVideoMime(uri: Uri): String {
+        val s = uri.toString().lowercase()
+        return when {
+            s.endsWith(".mkv") -> "video/x-matroska"
+            s.endsWith(".webm") -> "video/webm"
+            s.endsWith(".mov") -> "video/quicktime"
+            else -> "video/mp4"
+        }
+    }
+
+    private fun skipFully(input: InputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        val buffer = ByteArray(8192)
+        while (remaining > 0) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0) {
+                remaining -= skipped
+            } else {
+                val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (read < 0) break
+                remaining -= read
+            }
+        }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long,
+        private val onCloseCallback: () -> Unit
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0) return -1
+            val b = delegate.read()
+            if (b != -1) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val count = delegate.read(b, off, toRead)
+            if (count > 0) remaining -= count
+            return count
+        }
+
+        override fun close() {
+            try {
+                delegate.close()
+            } finally {
+                onCloseCallback()
+            }
+        }
+    }
+
+    inner class CastWebSocket(handshakeRequest: IHTTPSession) : WebSocket(handshakeRequest) {
+        override fun onOpen() {
+            sockets.add(this)
+            onClientCountChanged?.invoke(sockets.size)
+        }
+
+        override fun onClose(
+            code: WebSocketFrame.CloseCode?,
+            reason: String?,
+            initiatedByRemote: Boolean
+        ) {
+            sockets.remove(this)
+            onClientCountChanged?.invoke(sockets.size)
+        }
+
+        override fun onMessage(message: WebSocketFrame) {
+            try {
+                val json = JSONObject(message.textPayload)
+                onStatusUpdate?.invoke(json)
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun onPong(pong: WebSocketFrame?) {}
+
+        override fun onException(exception: IOException?) {
+            sockets.remove(this)
+            onClientCountChanged?.invoke(sockets.size)
+        }
+    }
+}

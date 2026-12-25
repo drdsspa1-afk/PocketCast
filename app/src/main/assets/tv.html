@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PocketCast Receiver</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      color: #ffffff;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    #player {
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      background: #000000;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.88);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      cursor: pointer;
+      text-align: center;
+      padding: 24px;
+    }
+    #overlay.hidden { display: none; }
+    .btn {
+      background: #6366f1;
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      padding: 18px 36px;
+      font-size: 20px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 10px 30px rgba(99, 102, 241, 0.4);
+    }
+    .hint {
+      margin-top: 14px;
+      color: #9ca3af;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <video id="player" playsinline crossorigin="anonymous"></video>
+
+  <div id="overlay">
+    <button class="btn" id="enableBtn">Tap to Enable Audio &amp; Fullscreen</button>
+    <p class="hint">Waiting for PocketCast remote...</p>
+  </div>
+
+  <script>
+    const video = document.getElementById('player');
+    const overlay = document.getElementById('overlay');
+    const enableBtn = document.getElementById('enableBtn');
+
+    let ws = null;
+    let userInteracted = false;
+
+    function enableAudioAndFullscreen() {
+      userInteracted = true;
+      overlay.classList.add('hidden');
+      video.muted = false;
+      const el = document.documentElement;
+      if (el.requestFullscreen) {
+        el.requestFullscreen().catch(() => {});
+      } else if (el.webkitRequestFullscreen) {
+        el.webkitRequestFullscreen();
+      }
+      if (video.src) {
+        video.play().catch(() => {});
+      }
+    }
+
+    overlay.addEventListener('click', enableAudioAndFullscreen);
+    enableBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      enableAudioAndFullscreen();
+    });
+
+    function setSubtitles(subsUrl) {
+      const existing = video.querySelectorAll('track');
+      existing.forEach(t => t.remove());
+      if (!subsUrl) return;
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = 'Subtitles';
+      track.srclang = 'en';
+      track.src = subsUrl;
+      track.default = true;
+      video.appendChild(track);
+      if (video.textTracks && video.textTracks.length > 0) {
+        video.textTracks[0].mode = 'showing';
+      }
+    }
+
+    function sendStatus() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        type: 'status',
+        currentTime: isFinite(video.currentTime) ? video.currentTime : 0,
+        duration: isFinite(video.duration) ? video.duration : 0,
+        paused: video.paused,
+        muted: video.muted,
+        volume: video.volume
+      }));
+    }
+
+    video.addEventListener('timeupdate', sendStatus);
+    video.addEventListener('play', sendStatus);
+    video.addEventListener('pause', sendStatus);
+    video.addEventListener('volumechange', sendStatus);
+    video.addEventListener('loadedmetadata', sendStatus);
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+      ws.onopen = () => {
+        sendStatus();
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          switch (msg.type) {
+            case 'load':
+              if (msg.url) {
+                video.src = msg.url;
+                setSubtitles(msg.subs || null);
+                video.load();
+                if (userInteracted) {
+                  video.play().catch(() => {});
+                }
+              }
+              break;
+            case 'play':
+              video.play().catch(() => {});
+              break;
+            case 'pause':
+              video.pause();
+              break;
+            case 'seek':
+              if (typeof msg.time === 'number') {
+                video.currentTime = Math.max(0, msg.time);
+              } else if (typeof msg.delta === 'number') {
+                video.currentTime = Math.max(0, video.currentTime + msg.delta);
+              }
+              sendStatus();
+              break;
+            case 'volume':
+              if (typeof msg.value === 'number') {
+                video.volume = Math.min(1, Math.max(0, msg.value));
+              }
+              break;
+            case 'mute':
+              if (typeof msg.muted === 'boolean') {
+                video.muted = msg.muted;
+              } else {
+                video.muted = !video.muted;
+              }
+              break;
+            case 'subs':
+              setSubtitles(msg.url || null);
+              break;
+          }
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        setTimeout(connectWs, 2000);
+      };
+    }
+
+    connectWs();
+  </script>
+</body>
+</html>
