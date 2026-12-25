@@ -74,25 +74,21 @@ class PocketCastService : Service() {
     }
 
     private fun startServer() {
-        val ip = NetworkUtils.getLocalIpv4Address()
-        serverUrl = "http://$ip:$PORT/tv"
+        refreshServerUrl()
         try {
-            server = PocketCastServer(applicationContext, ip, PORT).apply {
+            server = PocketCastServer(applicationContext, PORT).apply {
                 onStatusUpdate = this@PocketCastService.onStatusUpdate
                 onClientCountChanged = this@PocketCastService.onClientCountChanged
-                start(5000, false)
+                start(0, false)
             }
-        } catch (e: Exception) {
-            // Fallback to 0.0.0.0 if binding to specific IP fails
-            try {
-                server = PocketCastServer(applicationContext, "0.0.0.0", PORT).apply {
-                    onStatusUpdate = this@PocketCastService.onStatusUpdate
-                    onClientCountChanged = this@PocketCastService.onClientCountChanged
-                    start(5000, false)
-                }
-            } catch (_: Exception) {
-            }
+        } catch (_: Exception) {
         }
+    }
+
+    fun refreshServerUrl(): String {
+        val ip = NetworkUtils.getLocalIpv4Address()
+        serverUrl = "http://$ip:$PORT/tv"
+        return serverUrl
     }
 
     private fun stopServer() {
@@ -105,23 +101,14 @@ class PocketCastService : Service() {
 
     fun loadLocalVideo(uri: Uri, hasSubtitles: Boolean) {
         server?.currentVideoUri = uri
-        server?.sendCommand(
-            "load",
-            mapOf(
-                "url" to "/video?t=${System.currentTimeMillis()}",
-                "subs" to if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
-            )
-        )
+        val mediaUrl = "/video?t=${System.currentTimeMillis()}"
+        val subsUrl = if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
+        server?.setCurrentMedia(mediaUrl, subsUrl)
     }
 
     fun loadWebUrl(url: String, hasSubtitles: Boolean) {
-        server?.sendCommand(
-            "load",
-            mapOf(
-                "url" to url,
-                "subs" to if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
-            )
-        )
+        val subsUrl = if (hasSubtitles) "/subs.vtt?t=${System.currentTimeMillis()}" else null
+        server?.setCurrentMedia(url, subsUrl)
     }
 
     fun setSubtitles(uri: Uri?, name: String?) {

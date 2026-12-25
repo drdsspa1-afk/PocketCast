@@ -6,15 +6,16 @@ import android.provider.OpenableColumns
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 
 class PocketCastServer(
     private val context: Context,
-    hostname: String,
     port: Int = 8080
-) : NanoWSD(hostname, port) {
+) : NanoWSD(port) {
 
     @Volatile
     var currentVideoUri: Uri? = null
@@ -25,10 +26,22 @@ class PocketCastServer(
     @Volatile
     var currentSubtitleName: String? = null
 
+    @Volatile
+    var currentMediaUrl: String? = null
+
+    @Volatile
+    var currentSubsUrl: String? = null
+
     var onStatusUpdate: ((JSONObject) -> Unit)? = null
     var onClientCountChanged: ((Int) -> Unit)? = null
 
     private val sockets = CopyOnWriteArraySet<CastWebSocket>()
+    private val sendExecutor = Executors.newSingleThreadExecutor()
+
+    override fun stop() {
+        super.stop()
+        sendExecutor.shutdownNow()
+    }
 
     override fun serveHttp(session: IHTTPSession): Response {
         val uri = session.uri ?: "/"
@@ -44,6 +57,14 @@ class PocketCastServer(
         return CastWebSocket(handshake)
     }
 
+    fun setCurrentMedia(mediaUrl: String?, subsUrl: String?) {
+        currentMediaUrl = mediaUrl
+        currentSubsUrl = subsUrl
+        if (mediaUrl != null) {
+            sendCommand("load", mapOf("url" to mediaUrl, "subs" to subsUrl))
+        }
+    }
+
     fun sendCommand(type: String, payload: Map<String, Any?> = emptyMap()) {
         val json = JSONObject().apply {
             put("type", type)
@@ -52,12 +73,14 @@ class PocketCastServer(
             }
         }
         val text = json.toString()
-        for (ws in sockets) {
-            try {
-                if (ws.isOpen) {
-                    ws.send(text)
+        sendExecutor.execute {
+            for (ws in sockets) {
+                try {
+                    if (ws.isOpen) {
+                        ws.send(text)
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
     }
@@ -86,10 +109,23 @@ class PocketCastServer(
             null
         } ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Cannot open video")
 
-        val totalLength = afd.length
+        val totalLength = resolveFileLength(videoUri, afd)
         if (totalLength <= 0L) {
             afd.close()
             return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Unknown file size")
+        }
+
+        if (session.method == Method.HEAD) {
+            afd.close()
+            val res = newFixedLengthResponse(
+                Response.Status.OK,
+                mimeType,
+                ByteArrayInputStream(ByteArray(0)),
+                totalLength
+            )
+            res.addHeader("Accept-Ranges", "bytes")
+            res.addHeader("Access-Control-Allow-Origin", "*")
+            return res
         }
 
         val rangeHeader = session.headers["range"]
@@ -130,8 +166,9 @@ class PocketCastServer(
 
             val contentLength = end - start + 1
             val fis = afd.createInputStream()
+            val baseOffset = if (afd.startOffset > 0) afd.startOffset else 0L
             try {
-                fis.channel.position(start)
+                fis.channel.position(baseOffset + start)
             } catch (_: Exception) {
                 skipFully(fis, start)
             }
@@ -148,7 +185,6 @@ class PocketCastServer(
             )
             res.addHeader("Accept-Ranges", "bytes")
             res.addHeader("Content-Range", "bytes $start-$end/$totalLength")
-            res.addHeader("Content-Length", contentLength.toString())
             res.addHeader("Access-Control-Allow-Origin", "*")
             return res
         } else {
@@ -163,9 +199,26 @@ class PocketCastServer(
                 totalLength
             )
             res.addHeader("Accept-Ranges", "bytes")
-            res.addHeader("Content-Length", totalLength.toString())
             res.addHeader("Access-Control-Allow-Origin", "*")
             return res
+        }
+    }
+
+    private fun resolveFileLength(uri: Uri, afd: android.content.res.AssetFileDescriptor): Long {
+        if (afd.length > 0L) return afd.length
+        val statSize = afd.parcelFileDescriptor.statSize
+        if (statSize > 0L) return statSize
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    cursor.getLong(idx)
+                } else {
+                    -1L
+                }
+            } ?: -1L
+        } catch (_: Exception) {
+            -1L
         }
     }
 
@@ -257,6 +310,20 @@ class PocketCastServer(
         override fun onOpen() {
             sockets.add(this)
             onClientCountChanged?.invoke(sockets.size)
+
+            val media = currentMediaUrl
+            if (media != null) {
+                val json = JSONObject().apply {
+                    put("type", "load")
+                    put("url", media)
+                    put("subs", currentSubsUrl)
+                }
+                sendExecutor.execute {
+                    try {
+                        if (isOpen) send(json.toString())
+                    } catch (_: Exception) {}
+                }
+            }
         }
 
         override fun onClose(

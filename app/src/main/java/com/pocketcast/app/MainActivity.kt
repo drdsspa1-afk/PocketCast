@@ -109,6 +109,13 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
     }
 
+    override fun onResume() {
+        super.onResume()
+        castService?.let {
+            updateServerUrlUi(it.refreshServerUrl())
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (isBound) {

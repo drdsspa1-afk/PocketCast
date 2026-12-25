@@ -23,7 +23,7 @@
     #overlay {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.88);
+      background: rgba(0, 0, 0, 0.78);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -47,23 +47,24 @@
     }
     .hint {
       margin-top: 14px;
-      color: #9ca3af;
+      color: #cbd5e1;
       font-size: 14px;
     }
   </style>
 </head>
 <body>
-  <video id="player" playsinline crossorigin="anonymous"></video>
+  <video id="player" playsinline></video>
 
   <div id="overlay">
     <button class="btn" id="enableBtn">Tap to Enable Audio &amp; Fullscreen</button>
-    <p class="hint">Waiting for PocketCast remote...</p>
+    <p class="hint" id="statusHint">Waiting for PocketCast remote...</p>
   </div>
 
   <script>
     const video = document.getElementById('player');
     const overlay = document.getElementById('overlay');
     const enableBtn = document.getElementById('enableBtn');
+    const statusHint = document.getElementById('statusHint');
 
     let ws = null;
     let userInteracted = false;
@@ -88,6 +89,20 @@
       e.stopPropagation();
       enableAudioAndFullscreen();
     });
+
+    function tryPlay() {
+      if (!video.src) return;
+      video.play().catch(() => {
+        // Browser blocked unmuted autoplay before user gesture: start muted and prompt tap to unmute
+        video.muted = true;
+        video.play().then(() => {
+          enableBtn.textContent = 'Tap to Unmute & Fullscreen';
+          overlay.classList.remove('hidden');
+        }).catch(() => {
+          overlay.classList.remove('hidden');
+        });
+      });
+    }
 
     function setSubtitles(subsUrl) {
       const existing = video.querySelectorAll('track');
@@ -122,12 +137,16 @@
     video.addEventListener('pause', sendStatus);
     video.addEventListener('volumechange', sendStatus);
     video.addEventListener('loadedmetadata', sendStatus);
+    video.addEventListener('error', () => {
+      statusHint.textContent = 'Video format not supported by this browser or stream failed.';
+    });
 
     function connectWs() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws`);
 
       ws.onopen = () => {
+        statusHint.textContent = 'Connected to PocketCast';
         sendStatus();
       };
 
@@ -137,16 +156,15 @@
           switch (msg.type) {
             case 'load':
               if (msg.url) {
+                statusHint.textContent = 'Video loaded — ready to play';
                 video.src = msg.url;
                 setSubtitles(msg.subs || null);
                 video.load();
-                if (userInteracted) {
-                  video.play().catch(() => {});
-                }
+                tryPlay();
               }
               break;
             case 'play':
-              video.play().catch(() => {});
+              tryPlay();
               break;
             case 'pause':
               video.pause();
@@ -179,6 +197,7 @@
       };
 
       ws.onclose = () => {
+        statusHint.textContent = 'Reconnecting to PocketCast...';
         setTimeout(connectWs, 2000);
       };
     }
