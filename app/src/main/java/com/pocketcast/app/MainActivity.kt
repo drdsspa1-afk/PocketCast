@@ -85,9 +85,25 @@ class MainActivity : AppCompatActivity() {
             val name = getDisplayName(uri) ?: "Selected Video"
             hasMediaLoaded = true
             isPaused = false
+            lastErrorShown = null
             binding.btnPlayPause.text = "Pause"
             binding.tvSelectedMedia.text = "Playing: $name"
             castService?.loadLocalVideo(uri, subtitleUri != null && subsEnabled)
+
+            Thread {
+                val audioInfo = MediaProbe.inspectAudio(applicationContext, uri)
+                if (!audioInfo.hasAudio) {
+                    runOnUiThread {
+                        Toast.makeText(this, "This video file has no audio track.", Toast.LENGTH_LONG).show()
+                    }
+                } else if (!audioInfo.isBrowserSupported) {
+                    runOnUiThread {
+                        val msg = "Unsupported audio (${audioInfo.mime}) — browsers can't play AC3/DTS without transcoding to AAC."
+                        binding.tvSelectedMedia.text = "Playing (No Browser Audio: ${audioInfo.mime}): $name"
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
         }
     }
 

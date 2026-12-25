@@ -115,6 +115,16 @@
       overlay.classList.add('hidden');
       overlay.classList.remove('floating');
       video.muted = false;
+      if (video.volume === 0) video.volume = 1.0;
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        }
+      } catch (e) {}
+
       const el = document.documentElement;
       if (el.requestFullscreen) {
         el.requestFullscreen().catch(() => {});
@@ -124,6 +134,7 @@
       if (video.src) {
         video.play().catch(() => {});
       }
+      sendStatus();
     }
 
     overlay.addEventListener('click', enableAudioAndFullscreen);
@@ -132,18 +143,44 @@
       enableAudioAndFullscreen();
     });
 
+    // Support TV/projector remote OK / Enter / Space keys to unmute & fullscreen
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'MediaPlayPause') {
+        enableAudioAndFullscreen();
+      }
+    });
+
+    let audioCheckTimer = null;
+    function scheduleAudioCheck() {
+      if (audioCheckTimer) clearTimeout(audioCheckTimer);
+      audioCheckTimer = setTimeout(() => {
+        if (!video.paused && !video.muted && video.currentTime > 1.0) {
+          if (typeof video.webkitAudioDecodedByteCount === 'number' && video.webkitAudioDecodedByteCount === 0) {
+            const msg = 'Video is playing without sound: audio codec (e.g. AC3/DTS) is not supported by this browser.';
+            showError(msg);
+            sendStatus(msg);
+          }
+        }
+      }, 2500);
+    }
+
     function tryPlay() {
       if (!video.src) return;
       showError('');
+      if (!userInteracted) {
+        video.muted = false;
+      }
       video.play().then(() => {
-        if (userInteracted) {
+        if (userInteracted || !video.muted) {
           overlay.classList.add('hidden');
+          overlay.classList.remove('floating');
         }
+        scheduleAudioCheck();
       }).catch(() => {
         // Autoplay blocked before tap: start muted & float unmute pill so video is visible
         video.muted = true;
         video.play().then(() => {
-          enableBtn.textContent = 'Tap to Unmute & Fullscreen';
+          enableBtn.textContent = 'Tap or Press OK to Unmute';
           statusHint.textContent = '';
           overlay.classList.remove('hidden');
           overlay.classList.add('floating');
