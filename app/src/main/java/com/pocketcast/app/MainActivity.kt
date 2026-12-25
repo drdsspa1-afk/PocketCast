@@ -121,6 +121,8 @@ class MainActivity : AppCompatActivity() {
             subtitleUri = uri
             subtitleName = getDisplayName(uri) ?: "subtitles.srt"
             subsEnabled = true
+            binding.btnToggleSubs.alpha = 1.0f
+            binding.btnPickSubs.text = "Subs: Loaded"
             castService?.setSubtitles(uri, subtitleName)
             Toast.makeText(this, "Loaded subtitles: $subtitleName", Toast.LENGTH_SHORT).show()
         }

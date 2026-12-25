@@ -139,6 +139,7 @@ class PocketCastService : Service() {
         server?.currentSubtitleUri = uri
         server?.currentSubtitleName = name
         val subsUrl = if (uri != null) "/subs.vtt?t=${System.currentTimeMillis()}" else null
+        server?.currentSubsUrl = subsUrl
         server?.sendCommand("subs", mapOf("url" to subsUrl))
     }
 
