@@ -11,6 +11,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class PocketCastServer(
     private val context: Context,
@@ -32,6 +33,11 @@ class PocketCastServer(
     @Volatile
     var currentSubsUrl: String? = null
 
+    @Volatile
+    private var lastCommandJson: String = "{}"
+
+    private val commandSeq = AtomicLong(0L)
+
     var onStatusUpdate: ((JSONObject) -> Unit)? = null
     var onClientCountChanged: ((Int) -> Unit)? = null
 
@@ -49,6 +55,8 @@ class PocketCastServer(
             uri == "/tv" || uri == "/" -> serveTvHtml()
             uri == "/video" -> serveVideo(session)
             uri == "/subs.vtt" -> serveSubtitles()
+            uri == "/poll" -> servePoll(session)
+            uri == "/report" -> serveReport(session)
             else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not Found")
         }
     }
@@ -66,23 +74,63 @@ class PocketCastServer(
     }
 
     fun sendCommand(type: String, payload: Map<String, Any?> = emptyMap()) {
+        val seq = commandSeq.incrementAndGet()
         val json = JSONObject().apply {
+            put("seq", seq)
             put("type", type)
             for ((k, v) in payload) {
                 put(k, v)
             }
         }
         val text = json.toString()
+        lastCommandJson = text
+
         sendExecutor.execute {
             for (ws in sockets) {
                 try {
                     if (ws.isOpen) {
                         ws.send(text)
+                    } else {
+                        sockets.remove(ws)
                     }
                 } catch (_: Exception) {
+                    sockets.remove(ws)
                 }
             }
         }
+    }
+
+    private fun servePoll(session: IHTTPSession): Response {
+        val clientSeq = session.parms["seq"]?.toLongOrNull() ?: 0L
+        val currentSeq = commandSeq.get()
+        val resp = JSONObject().apply {
+            put("seq", currentSeq)
+            put("mediaUrl", currentMediaUrl)
+            put("subsUrl", currentSubsUrl)
+            if (currentSeq > clientSeq && lastCommandJson != "{}") {
+                put("command", JSONObject(lastCommandJson))
+            }
+        }
+        val res = newFixedLengthResponse(Response.Status.OK, "application/json", resp.toString())
+        res.addHeader("Cache-Control", "no-store")
+        return res
+    }
+
+    private fun serveReport(session: IHTTPSession): Response {
+        try {
+            val json = JSONObject().apply {
+                put("type", "status")
+                put("currentTime", session.parms["t"]?.toDoubleOrNull() ?: 0.0)
+                put("duration", session.parms["d"]?.toDoubleOrNull() ?: 0.0)
+                put("paused", session.parms["p"]?.toBoolean() ?: true)
+                put("muted", session.parms["m"]?.toBoolean() ?: false)
+                put("volume", session.parms["v"]?.toDoubleOrNull() ?: 1.0)
+                session.parms["err"]?.let { put("error", it) }
+            }
+            onStatusUpdate?.invoke(json)
+        } catch (_: Exception) {
+        }
+        return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true}")
     }
 
     private fun serveTvHtml(): Response {
@@ -314,6 +362,7 @@ class PocketCastServer(
             val media = currentMediaUrl
             if (media != null) {
                 val json = JSONObject().apply {
+                    put("seq", commandSeq.get())
                     put("type", "load")
                     put("url", media)
                     put("subs", currentSubsUrl)

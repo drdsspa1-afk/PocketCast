@@ -37,6 +37,12 @@ class PocketCastService : Service() {
     var serverUrl: String = "http://127.0.0.1:$PORT/tv"
         private set
 
+    var serverError: String? = null
+        private set
+
+    var connectedClientCount: Int = 0
+        private set
+
     var onStatusUpdate: ((JSONObject) -> Unit)? = null
         set(value) {
             field = value
@@ -46,7 +52,10 @@ class PocketCastService : Service() {
     var onClientCountChanged: ((Int) -> Unit)? = null
         set(value) {
             field = value
-            server?.onClientCountChanged = value
+            server?.onClientCountChanged = { count ->
+                connectedClientCount = count
+                value?.invoke(count)
+            }
         }
 
     override fun onCreate() {
@@ -78,10 +87,15 @@ class PocketCastService : Service() {
         try {
             server = PocketCastServer(applicationContext, PORT).apply {
                 onStatusUpdate = this@PocketCastService.onStatusUpdate
-                onClientCountChanged = this@PocketCastService.onClientCountChanged
+                onClientCountChanged = { count ->
+                    connectedClientCount = count
+                    this@PocketCastService.onClientCountChanged?.invoke(count)
+                }
                 start(0, false)
             }
-        } catch (_: Exception) {
+            serverError = null
+        } catch (e: Exception) {
+            serverError = e.message ?: e.javaClass.simpleName
         }
     }
 

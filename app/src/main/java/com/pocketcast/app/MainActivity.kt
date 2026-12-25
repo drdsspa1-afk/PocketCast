@@ -35,10 +35,12 @@ class MainActivity : AppCompatActivity() {
     private var isPaused = true
     private var isMuted = false
     private var subsEnabled = true
+    private var hasMediaLoaded = false
     private var currentDuration = 0.0
     private var isUserSeeking = false
     private var subtitleUri: Uri? = null
     private var subtitleName: String? = null
+    private var lastErrorShown: String? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -47,12 +49,21 @@ class MainActivity : AppCompatActivity() {
                 onStatusUpdate = { json -> runOnUiThread { handleStatusUpdate(json) } }
                 onClientCountChanged = { count ->
                     runOnUiThread {
-                        binding.tvConnectionStatus.text = "$count TV${if (count == 1) "" else "s"} connected"
+                        if (serverError != null) {
+                            binding.tvConnectionStatus.text = "Server error: $serverError"
+                        } else {
+                            binding.tvConnectionStatus.text = "$count TV${if (count == 1) "" else "s"} connected"
+                        }
                     }
                 }
             }
             isBound = true
-            updateServerUrlUi(castService?.serverUrl ?: "http://127.0.0.1:8080/tv")
+            val err = castService?.serverError
+            if (err != null) {
+                binding.tvConnectionStatus.text = "Server error: $err"
+                Toast.makeText(this@MainActivity, "Server error: $err", Toast.LENGTH_LONG).show()
+            }
+            updateServerUrlUi(castService?.refreshServerUrl() ?: "http://127.0.0.1:8080/tv")
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -72,6 +83,9 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (_: Exception) {}
             val name = getDisplayName(uri) ?: "Selected Video"
+            hasMediaLoaded = true
+            isPaused = false
+            binding.btnPlayPause.text = "Pause"
             binding.tvSelectedMedia.text = "Playing: $name"
             castService?.loadLocalVideo(uri, subtitleUri != null && subsEnabled)
         }
@@ -141,6 +155,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
+        binding.tvServerUrl.setOnClickListener {
+            val url = binding.tvServerUrl.text.toString()
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {}
+        }
+
         binding.btnCopyUrl.setOnClickListener {
             val url = binding.tvServerUrl.text.toString()
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -157,26 +178,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnCastUrl.setOnClickListener {
-            val url = binding.etWebUrl.text?.toString()?.trim().orEmpty()
-            if (url.isNotEmpty()) {
-                binding.tvSelectedMedia.text = "Casting: $url"
-                castService?.loadWebUrl(url, subtitleUri != null && subsEnabled)
+            var url = binding.etWebUrl.text?.toString()?.trim().orEmpty()
+            if (url.isEmpty()) {
+                Toast.makeText(this, "Enter a direct video URL first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
             }
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                url = "https://$url"
+            }
+            hasMediaLoaded = true
+            isPaused = false
+            binding.btnPlayPause.text = "Pause"
+            binding.tvSelectedMedia.text = "Casting: $url"
+            castService?.loadWebUrl(url, subtitleUri != null && subsEnabled)
         }
 
         binding.btnPlayPause.setOnClickListener {
+            if (!hasMediaLoaded) {
+                Toast.makeText(this, "Pick a video or cast a URL first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             if (isPaused) {
+                isPaused = false
+                binding.btnPlayPause.text = "Pause"
                 castService?.sendCommand("play")
             } else {
+                isPaused = true
+                binding.btnPlayPause.text = "Play"
                 castService?.sendCommand("pause")
             }
         }
 
         binding.btnRewind.setOnClickListener {
+            if (!hasMediaLoaded) return@setOnClickListener
             castService?.sendCommand("seek", mapOf("delta" to -10.0))
         }
 
         binding.btnForward.setOnClickListener {
+            if (!hasMediaLoaded) return@setOnClickListener
             castService?.sendCommand("seek", mapOf("delta" to 10.0))
         }
 
@@ -230,6 +269,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleStatusUpdate(json: JSONObject) {
+        val error = json.optString("error", "")
+        if (error.isNotEmpty() && error != lastErrorShown) {
+            lastErrorShown = error
+            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+        }
+
         val currentTime = json.optDouble("currentTime", 0.0)
         val duration = json.optDouble("duration", 0.0)
         isPaused = json.optBoolean("paused", true)

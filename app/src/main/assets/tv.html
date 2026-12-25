@@ -33,6 +33,16 @@
       text-align: center;
       padding: 24px;
     }
+    #overlay.floating {
+      inset: auto 0 28px 0;
+      background: transparent;
+      pointer-events: none;
+    }
+    #overlay.floating .btn {
+      pointer-events: auto;
+      padding: 12px 24px;
+      font-size: 16px;
+    }
     #overlay.hidden { display: none; }
     .btn {
       background: #6366f1;
@@ -43,17 +53,34 @@
       font-size: 20px;
       font-weight: 600;
       cursor: pointer;
-      box-shadow: 0 10px 30px rgba(99, 102, 241, 0.4);
+      box-shadow: 0 10px 30px rgba(99, 102, 241, 0.45);
     }
     .hint {
       margin-top: 14px;
       color: #cbd5e1;
       font-size: 14px;
     }
+    #errorBanner {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(185, 28, 28, 0.92);
+      color: #ffffff;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 14px;
+      z-index: 30;
+      display: none;
+      max-width: 90vw;
+      text-align: center;
+    }
   </style>
 </head>
 <body>
   <video id="player" playsinline></video>
+
+  <div id="errorBanner"></div>
 
   <div id="overlay">
     <button class="btn" id="enableBtn">Tap to Enable Audio &amp; Fullscreen</button>
@@ -65,13 +92,28 @@
     const overlay = document.getElementById('overlay');
     const enableBtn = document.getElementById('enableBtn');
     const statusHint = document.getElementById('statusHint');
+    const errorBanner = document.getElementById('errorBanner');
 
     let ws = null;
+    let wsConnected = false;
     let userInteracted = false;
+    let lastSeq = 0;
+    let currentLoadedUrl = '';
+    let lastReportTime = 0;
+
+    function showError(msg) {
+      if (!msg) {
+        errorBanner.style.display = 'none';
+        return;
+      }
+      errorBanner.textContent = msg;
+      errorBanner.style.display = 'block';
+    }
 
     function enableAudioAndFullscreen() {
       userInteracted = true;
       overlay.classList.add('hidden');
+      overlay.classList.remove('floating');
       video.muted = false;
       const el = document.documentElement;
       if (el.requestFullscreen) {
@@ -92,14 +134,22 @@
 
     function tryPlay() {
       if (!video.src) return;
-      video.play().catch(() => {
-        // Browser blocked unmuted autoplay before user gesture: start muted and prompt tap to unmute
+      showError('');
+      video.play().then(() => {
+        if (userInteracted) {
+          overlay.classList.add('hidden');
+        }
+      }).catch(() => {
+        // Autoplay blocked before tap: start muted & float unmute pill so video is visible
         video.muted = true;
         video.play().then(() => {
           enableBtn.textContent = 'Tap to Unmute & Fullscreen';
+          statusHint.textContent = '';
           overlay.classList.remove('hidden');
+          overlay.classList.add('floating');
         }).catch(() => {
           overlay.classList.remove('hidden');
+          overlay.classList.remove('floating');
         });
       });
     }
@@ -120,89 +170,144 @@
       }
     }
 
-    function sendStatus() {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(JSON.stringify({
+    function sendStatus(errMsg) {
+      const payload = {
         type: 'status',
         currentTime: isFinite(video.currentTime) ? video.currentTime : 0,
         duration: isFinite(video.duration) ? video.duration : 0,
         paused: video.paused,
         muted: video.muted,
         volume: video.volume
-      }));
+      };
+      if (errMsg) payload.error = errMsg;
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return;
+      }
+
+      const now = Date.now();
+      if (!errMsg && now - lastReportTime < 900) return;
+      lastReportTime = now;
+      const q = new URLSearchParams({
+        t: String(payload.currentTime),
+        d: String(payload.duration),
+        p: String(payload.paused),
+        m: String(payload.muted),
+        v: String(payload.volume)
+      });
+      if (errMsg) q.set('err', errMsg);
+      fetch('/report?' + q.toString()).catch(() => {});
     }
 
-    video.addEventListener('timeupdate', sendStatus);
-    video.addEventListener('play', sendStatus);
-    video.addEventListener('pause', sendStatus);
-    video.addEventListener('volumechange', sendStatus);
-    video.addEventListener('loadedmetadata', sendStatus);
+    video.addEventListener('timeupdate', () => sendStatus());
+    video.addEventListener('play', () => sendStatus());
+    video.addEventListener('pause', () => sendStatus());
+    video.addEventListener('volumechange', () => sendStatus());
+    video.addEventListener('loadedmetadata', () => sendStatus());
     video.addEventListener('error', () => {
-      statusHint.textContent = 'Video format not supported by this browser or stream failed.';
+      const msg = 'Cannot play this video in browser (unsupported codec/format or unreachable URL).';
+      showError(msg);
+      statusHint.textContent = msg;
+      sendStatus(msg);
     });
 
-    function connectWs() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${location.host}/ws`);
+    function handleCommand(msg) {
+      if (!msg || !msg.type) return;
+      if (typeof msg.seq === 'number') {
+        if (msg.seq <= lastSeq && msg.type !== 'load') return;
+        if (msg.seq > lastSeq) lastSeq = msg.seq;
+      }
 
-      ws.onopen = () => {
-        statusHint.textContent = 'Connected to PocketCast';
-        sendStatus();
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          switch (msg.type) {
-            case 'load':
-              if (msg.url) {
-                statusHint.textContent = 'Video loaded — ready to play';
-                video.src = msg.url;
-                setSubtitles(msg.subs || null);
-                video.load();
-                tryPlay();
-              }
-              break;
-            case 'play':
-              tryPlay();
-              break;
-            case 'pause':
-              video.pause();
-              break;
-            case 'seek':
-              if (typeof msg.time === 'number') {
-                video.currentTime = Math.max(0, msg.time);
-              } else if (typeof msg.delta === 'number') {
-                video.currentTime = Math.max(0, video.currentTime + msg.delta);
-              }
-              sendStatus();
-              break;
-            case 'volume':
-              if (typeof msg.value === 'number') {
-                video.volume = Math.min(1, Math.max(0, msg.value));
-              }
-              break;
-            case 'mute':
-              if (typeof msg.muted === 'boolean') {
-                video.muted = msg.muted;
-              } else {
-                video.muted = !video.muted;
-              }
-              break;
-            case 'subs':
-              setSubtitles(msg.url || null);
-              break;
+      switch (msg.type) {
+        case 'load':
+          if (msg.url && msg.url !== currentLoadedUrl) {
+            currentLoadedUrl = msg.url;
+            statusHint.textContent = 'Video loaded — starting playback...';
+            video.src = msg.url;
+            setSubtitles(msg.subs || null);
+            video.load();
+            tryPlay();
           }
-        } catch (e) {}
-      };
+          break;
+        case 'play':
+          tryPlay();
+          break;
+        case 'pause':
+          video.pause();
+          break;
+        case 'seek':
+          if (typeof msg.time === 'number') {
+            video.currentTime = Math.max(0, msg.time);
+          } else if (typeof msg.delta === 'number') {
+            video.currentTime = Math.max(0, video.currentTime + msg.delta);
+          }
+          sendStatus();
+          break;
+        case 'volume':
+          if (typeof msg.value === 'number') {
+            video.volume = Math.min(1, Math.max(0, msg.value));
+          }
+          break;
+        case 'mute':
+          if (typeof msg.muted === 'boolean') {
+            video.muted = msg.muted;
+          } else {
+            video.muted = !video.muted;
+          }
+          break;
+        case 'subs':
+          setSubtitles(msg.url || null);
+          break;
+      }
+    }
 
-      ws.onclose = () => {
-        statusHint.textContent = 'Reconnecting to PocketCast...';
-        setTimeout(connectWs, 2000);
-      };
+    function connectWs() {
+      try {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+        ws.onopen = () => {
+          wsConnected = true;
+          statusHint.textContent = 'Connected to PocketCast';
+          sendStatus();
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            handleCommand(JSON.parse(event.data));
+          } catch (e) {}
+        };
+
+        ws.onclose = () => {
+          wsConnected = false;
+          setTimeout(connectWs, 2500);
+        };
+      } catch (e) {
+        wsConnected = false;
+      }
+    }
+
+    // HTTP polling fallback in case WebSocket is blocked/unsupported on projector browser
+    function pollFallback() {
+      if (wsConnected) return;
+      fetch('/poll?seq=' + lastSeq, { cache: 'no-store' })
+        .then(r => r.json())
+        .then(data => {
+          if (data.mediaUrl && data.mediaUrl !== currentLoadedUrl) {
+            handleCommand({ type: 'load', url: data.mediaUrl, subs: data.subsUrl || null, seq: data.seq });
+          } else if (data.command) {
+            handleCommand(data.command);
+          }
+          if (typeof data.seq === 'number' && data.seq > lastSeq) {
+            lastSeq = data.seq;
+          }
+        })
+        .catch(() => {});
     }
 
     connectWs();
+    setInterval(pollFallback, 500);
   </script>
 </body>
 </html>
